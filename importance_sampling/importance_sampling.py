@@ -132,17 +132,38 @@ def optimal_mode_shift(S0, K, r, sigma, T) -> float:
 
 
 # --------------------------------------------------------------------
+# Stratified standard normals (Glasserman Sec. 4.3)
+# --------------------------------------------------------------------
+def stratified_standard_normals(n, strata, rng) -> np.ndarray:
+    """
+    n draws with exactly n/strata in each of `strata` equal-probability slices
+    of N(0,1). They come back grouped by slice: reshape(strata, -1).
+    """
+    if strata < 1 or n % strata or n // strata < 2:
+        raise ValueError("n must be a multiple of strata, with at least 2 draws per stratum")
+    u = (np.repeat(np.arange(strata), n // strata) + rng.random(n)) / strata
+    return norm.ppf(np.clip(u, 1e-300, 1 - 1e-16))
+
+
+# --------------------------------------------------------------------
 # Importance-sampled Monte Carlo
 # --------------------------------------------------------------------
-def mc_price_call_is(S0, K, r, sigma, T, n, mu, rng=None) -> MCResult:
+def mc_price_call_is(S0, K, r, sigma, T, n, mu, rng=None, strata=None) -> MCResult:
+    """
+    strata=None draws Z independently. An integer stratifies Z around the drift;
+    the variance is then the average variance *within* a stratum.
+    """
     rng = np.random.default_rng() if rng is None else rng
-    Z = mu + rng.standard_normal(n)                       # Z ~ N(mu, 1)
+    if strata is None:
+        Z = mu + rng.standard_normal(n)                   # Z ~ N(mu, 1)
+    else:
+        Z = mu + stratified_standard_normals(n, strata, rng)
     ST = S0 * np.exp((r - 0.5 * sigma**2) * T + sigma * np.sqrt(T) * Z)
     payoff = np.exp(-r * T) * np.maximum(ST - K, 0.0)
     likelihood_ratio = np.exp(-mu * Z + 0.5 * mu**2)       # dF0/dF_mu, eq (4.83)
     Y = payoff * likelihood_ratio
     price = Y.mean()
-    var = Y.var(ddof=1)
+    var = Y.var(ddof=1) if strata is None else Y.reshape(strata, -1).var(axis=1, ddof=1).mean()
     return MCResult(price=price, stderr=np.sqrt(var / n), variance_per_path=var, n=n)
 
 
